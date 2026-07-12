@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# supabase local cache
+/supabase/.temp/
+
+# local debug dumps
+tsc-output.txt

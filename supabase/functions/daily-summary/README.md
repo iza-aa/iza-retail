@@ -1,0 +1,1 @@
+Cron schedule (docs/04-API-SPEC.md §2): **Malam** (night), opsional/fase lanjut — e.g. `pg_cron` / Supabase scheduled function entry `0 15 * * *` (15:00 UTC ≈ 22:00 WIB). Placeholder implementation only.

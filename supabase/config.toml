@@ -1,0 +1,55 @@
+# Supabase Edge Functions configuration.
+# This project's database schema/migrations live outside this task's scope
+# (see supabase/migrations, not touched here) — this file only wires up the
+# Edge Functions under supabase/functions/.
+#
+# verify_jwt = false is used for functions that are only ever invoked by
+# trusted server-side callers (the PowerSync backend connector using the
+# service role key, or pg_cron/scheduled invocations) rather than an
+# end-user browser session — sync-batch-receipt, sync-sale, send-notification,
+# and the three cron functions. Everything else defaults to verify_jwt = true
+# since it's reachable from an authenticated client session.
+
+[functions.allocate-fefo]
+verify_jwt = true
+
+[functions.sync-batch-receipt]
+verify_jwt = false
+
+[functions.submit-transfer]
+verify_jwt = true
+
+[functions.sync-sale]
+verify_jwt = false
+
+[functions.request-approval]
+verify_jwt = true
+
+[functions.respond-approval]
+verify_jwt = true
+
+[functions.send-notification]
+verify_jwt = false
+
+[functions.export-report]
+verify_jwt = true
+
+[functions.check-expiry-alerts]
+verify_jwt = false
+
+[functions.check-low-stock]
+verify_jwt = false
+
+[functions.daily-summary]
+verify_jwt = false
+
+# supabase/functions/export-report/index.ts uploads generated .xlsx files
+# here and returns a 1h signed URL. No migration creates storage buckets
+# (out of scope for this task — see supabase/migrations), so it's declared
+# here instead, the Supabase CLI's supported place for declarative storage
+# config. Private (not public) — access is only ever via the signed URL the
+# function returns.
+[storage.buckets.reports]
+public = false
+file_size_limit = "20MiB"
+allowed_mime_types = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]

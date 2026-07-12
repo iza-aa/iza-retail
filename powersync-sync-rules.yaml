@@ -1,0 +1,58 @@
+# PowerSync sync rules — Azza Frozen Food POS & warehouse management.
+#
+# Transcribed (essentially verbatim) from docs/09-POWERSYNC-CONFIG.md §2.
+# See that doc for full rationale; short version below.
+#
+# Deliberately NOT synced to any device:
+#   - journal_entries / journal_lines: computed & stored server-side only,
+#     queried online by the owner dashboard. Never touches client SQLite.
+#   - No dedicated "owner" bucket: the owner dashboard needs cross-location
+#     consolidation + near-realtime numbers, so it queries Supabase directly
+#     (RLS role=owner permits reading everything) instead of syncing the
+#     entire database down to a device. A bucket definition here would be
+#     both wasteful (huge payload) and unnecessary for that use case.
+#
+# Global parameter available to every bucket: request.user_id() (from the
+# PowerSync auth token). branch_id / warehouse_id / role are resolved from
+# the `users` table per-bucket via the `parameters` query.
+
+bucket_definitions:
+  # Master data every device needs (read-only on the client).
+  global_master:
+    data:
+      - SELECT * FROM products WHERE is_active = true
+      # chart_of_accounts/app_settings have a natural text PK, not `id` —
+      # PowerSync's client Table always has an implicit `id` PK, so alias it.
+      # See lib/powersync/connector.ts NATURAL_PRIMARY_KEY for the upload-side match.
+      - SELECT *, account_code AS id FROM chart_of_accounts
+      - SELECT id, name, is_active FROM branches WHERE is_active = true
+      - SELECT id, name, is_active FROM warehouses WHERE is_active = true
+      - SELECT *, key AS id FROM app_settings
+
+  # Branch-specific data (for kasir & kepala cabang).
+  branch_scoped:
+    parameters: SELECT branch_id FROM users WHERE id = request.user_id() AND branch_id IS NOT NULL
+    data:
+      - SELECT * FROM stock WHERE location_type = 'branch' AND location_id = bucket.branch_id
+      - SELECT * FROM sales WHERE branch_id = bucket.branch_id
+      - SELECT si.* FROM sale_items si JOIN sales s ON si.sale_id = s.id WHERE s.branch_id = bucket.branch_id
+      - SELECT * FROM stock_movements WHERE (from_location_type = 'branch' AND from_location_id = bucket.branch_id) OR (to_location_type = 'branch' AND to_location_id = bucket.branch_id)
+      - SELECT * FROM transfers WHERE (from_location_type = 'branch' AND from_location_id = bucket.branch_id) OR (to_location_type = 'branch' AND to_location_id = bucket.branch_id)
+      - SELECT * FROM write_offs WHERE location_type = 'branch' AND location_id = bucket.branch_id
+      - SELECT * FROM batches WHERE id IN (SELECT batch_id FROM stock WHERE location_type = 'branch' AND location_id = bucket.branch_id)
+
+  # Warehouse-specific data (for staf & kepala gudang).
+  warehouse_scoped:
+    parameters: SELECT warehouse_id FROM users WHERE id = request.user_id() AND warehouse_id IS NOT NULL
+    data:
+      - SELECT * FROM stock WHERE location_type = 'warehouse' AND location_id = bucket.warehouse_id
+      - SELECT * FROM stock_movements WHERE (from_location_type = 'warehouse' AND from_location_id = bucket.warehouse_id) OR (to_location_type = 'warehouse' AND to_location_id = bucket.warehouse_id)
+      - SELECT * FROM transfers WHERE (from_location_type = 'warehouse' AND from_location_id = bucket.warehouse_id) OR (to_location_type = 'warehouse' AND to_location_id = bucket.warehouse_id)
+      - SELECT * FROM write_offs WHERE location_type = 'warehouse' AND location_id = bucket.warehouse_id
+      - SELECT * FROM batches WHERE received_at_warehouse_id = bucket.warehouse_id OR id IN (SELECT batch_id FROM stock WHERE location_type = 'warehouse' AND location_id = bucket.warehouse_id)
+
+  # Notifications belonging to the current user.
+  user_notifications:
+    parameters: SELECT id AS user_id FROM users WHERE id = request.user_id()
+    data:
+      - SELECT * FROM notifications WHERE recipient_user_id = bucket.user_id
