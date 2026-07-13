@@ -43,6 +43,15 @@ verify_jwt = false
 [functions.daily-summary]
 verify_jwt = false
 
+[functions.set-opening-balance]
+verify_jwt = true
+
+[functions.pay-payable]
+verify_jwt = true
+
+[functions.submit-stock-opname]
+verify_jwt = true
+
 # supabase/functions/export-report/index.ts uploads generated .xlsx files
 # here and returns a 1h signed URL. No migration creates storage buckets
 # (out of scope for this task — see supabase/migrations), so it's declared

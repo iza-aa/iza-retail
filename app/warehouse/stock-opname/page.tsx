@@ -19,10 +19,12 @@ import {
 } from "@/components/ui/table";
 import { useCurrentUser } from "@/lib/hooks/use-current-user";
 import { createClient } from "@/lib/supabase/client";
-import { formatNumber, formatDate } from "@/lib/format";
+import { formatNumber, formatDate, formatIDR } from "@/lib/format";
 
 interface OpnameRow {
   stockId: string;
+  productId: string;
+  batchId: string;
   productName: string;
   batchCode: string;
   expiryDate: string;
@@ -30,14 +32,10 @@ interface OpnameRow {
   qtyFisik: string;
 }
 
-// docs/05-UI-FLOWS.md §3 "Stok Opname" + docs/05b-UI-SPEC.md §4. There is no
-// dedicated stock-opname/adjustment table in docs/01-DATABASE-SCHEMA.md
-// beyond stock_movements(type='adjustment') — and per 0002_rls.sql that
-// type has NO client insert policy at all (service-role/Edge-Function only,
-// see file header of that migration). So this screen only computes and
-// displays the discrepancy; it deliberately does NOT attempt to write an
-// adjustment stock_movements row from the client, which would violate the
-// write-restriction rule (and would fail RLS regardless).
+// docs/05-UI-FLOWS.md §3 "Stok Opname" + docs/05b-UI-SPEC.md §4. stock_movements
+// type='adjustment' has NO client insert policy (0002_rls.sql, service-role/
+// Edge-Function only) — this screen computes the discrepancy client-side,
+// then hands the diff rows to /submit-stock-opname to write the correction.
 export default function StockOpnamePage() {
   const { user } = useCurrentUser();
   const [rows, setRows] = useState<OpnameRow[]>([]);
@@ -52,7 +50,7 @@ export default function StockOpnamePage() {
       const supabase = createClient();
       const { data } = await supabase
         .from("stock")
-        .select("id, quantity, products(name), batches(batch_code, expiry_date)")
+        .select("id, product_id, batch_id, quantity, products(name), batches(batch_code, expiry_date)")
         .eq("location_type", "warehouse")
         .eq("location_id", user!.warehouse_id as string)
         .order("updated_at", { ascending: false });
@@ -61,11 +59,15 @@ export default function StockOpnamePage() {
 
       const mapped = ((data ?? []) as unknown as {
         id: string;
+        product_id: string;
+        batch_id: string;
         quantity: number;
         products: { name: string } | null;
         batches: { batch_code: string; expiry_date: string } | null;
       }[]).map((r) => ({
         stockId: r.id,
+        productId: r.product_id,
+        batchId: r.batch_id,
         productName: r.products?.name ?? "—",
         batchCode: r.batches?.batch_code ?? "—",
         expiryDate: r.batches?.expiry_date ?? "",
@@ -89,17 +91,44 @@ export default function StockOpnamePage() {
 
   const diffCount = rows.filter((r) => Number(r.qtyFisik) !== r.qtySistem).length;
 
-  function handleSave() {
+  async function handleSave() {
+    if (!user?.warehouse_id) return;
+    const diffRows = rows.filter((r) => Number(r.qtyFisik) !== r.qtySistem);
+    if (diffRows.length === 0) {
+      toast.info("Tidak ada selisih untuk disimpan");
+      return;
+    }
+
     setSaving(true);
-    // Deliberately no direct write to stock_movements here — see file header
-    // comment. A real adjustment must go through an Edge Function (once one
-    // exists) that validates + inserts type='adjustment' rows under the
-    // service-role key, mirroring how /respond-approval handles transfer/
-    // write-off. For now the discrepancy is only surfaced in this UI.
-    setTimeout(() => {
-      setSaving(false);
-      toast.success("Selisih tercatat, sinkronisasi otomatis segera hadir");
-    }, 300);
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase.functions.invoke("submit-stock-opname", {
+        body: {
+          location_type: "warehouse",
+          location_id: user.warehouse_id,
+          performed_by: user.id,
+          adjustments: diffRows.map((r) => ({
+            product_id: r.productId,
+            batch_id: r.batchId,
+            qty_sistem: r.qtySistem,
+            qty_fisik: Number(r.qtyFisik) || 0,
+          })),
+        },
+      });
+      if (error) throw error;
+
+      const result = data as { adjusted_rows?: number; total_shortage_value?: number } | null;
+      toast.success(
+        `${result?.adjusted_rows ?? diffRows.length} selisih tersinkron` +
+          (result?.total_shortage_value ? ` — kekurangan ${formatIDR(result.total_shortage_value)} tercatat sebagai beban susut` : ""),
+      );
+      setRows((prev) => prev.map((r) => ({ ...r, qtySistem: Number(r.qtyFisik) || r.qtySistem })));
+    } catch (err) {
+      toast.error("Gagal menyimpan selisih stok opname", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+    setSaving(false);
   }
 
   return (

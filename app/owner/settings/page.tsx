@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Save, ShieldAlert } from "lucide-react";
+import { Save, ShieldAlert, Landmark } from "lucide-react";
 import { AppShell } from "@/components/shared/app-shell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { useCurrentUser } from "@/lib/hooks/use-current-user";
 import { createClient } from "@/lib/supabase/client";
-import { APP_SETTING_KEYS } from "@/lib/types";
+import { formatIDR } from "@/lib/format";
+import { APP_SETTING_KEYS, CHART_OF_ACCOUNTS } from "@/lib/types";
 
 // docs/08-OPEN-DECISIONS.md + docs/03-ARCHITECTURE.md §4 — every threshold
 // here is intentionally configurable-not-hardcoded, per the open-decisions
@@ -31,6 +32,16 @@ export default function OwnerSettingsPage() {
   const [transferThresholdQty, setTransferThresholdQty] = useState("");
   const [lowStockDefault, setLowStockDefault] = useState("");
   const [expiryAlertDays, setExpiryAlertDays] = useState("");
+
+  const [openingBalanceLoading, setOpeningBalanceLoading] = useState(true);
+  const [openingBalanceSet, setOpeningBalanceSet] = useState(false);
+  const [openingBalanceLines, setOpeningBalanceLines] = useState<Record<string, number>>({});
+  const [openingBalanceSaving, setOpeningBalanceSaving] = useState(false);
+  const [obKas, setObKas] = useState("");
+  const [obBank, setObBank] = useState("");
+  const [obPersediaanGudang, setObPersediaanGudang] = useState("");
+  const [obPersediaanToko, setObPersediaanToko] = useState("");
+  const [obUtangUsaha, setObUtangUsaha] = useState("");
 
   useEffect(() => {
     async function load() {
@@ -53,6 +64,62 @@ export default function OwnerSettingsPage() {
     }
     load();
   }, []);
+
+  const loadOpeningBalance = useCallback(async () => {
+    setOpeningBalanceLoading(true);
+    const supabase = createClient();
+    const { data: entry } = await supabase
+      .from("journal_entries")
+      .select("id")
+      .eq("reference_type", "opening_balance")
+      .maybeSingle();
+
+    if (entry) {
+      const { data: lines } = await supabase
+        .from("journal_lines")
+        .select("account_code, debit, credit")
+        .eq("journal_entry_id", entry.id);
+      const byAccount: Record<string, number> = {};
+      for (const l of lines ?? []) {
+        byAccount[l.account_code] = Number(l.debit) || Number(l.credit) || 0;
+      }
+      setOpeningBalanceLines(byAccount);
+      setOpeningBalanceSet(true);
+    } else {
+      setOpeningBalanceSet(false);
+    }
+    setOpeningBalanceLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadOpeningBalance();
+  }, [loadOpeningBalance]);
+
+  async function handleSaveOpeningBalance() {
+    if (!user) return;
+    setOpeningBalanceSaving(true);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.functions.invoke("set-opening-balance", {
+        body: {
+          created_by: user.id,
+          kas: Number(obKas) || 0,
+          bank: Number(obBank) || 0,
+          persediaan_gudang: Number(obPersediaanGudang) || 0,
+          persediaan_toko: Number(obPersediaanToko) || 0,
+          utang_usaha: Number(obUtangUsaha) || 0,
+        },
+      });
+      if (error) throw error;
+      toast.success("Saldo awal tersimpan");
+      await loadOpeningBalance();
+    } catch (err) {
+      toast.error("Gagal menyimpan saldo awal", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+    setOpeningBalanceSaving(false);
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -180,6 +247,120 @@ export default function OwnerSettingsPage() {
             <Save className="size-4" />
             Simpan Pengaturan
           </Button>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Landmark className="size-4" />
+                Saldo Awal
+              </CardTitle>
+              <CardDescription>
+                Sekali input, sebelum transaksi pertama tercatat — jadi titik awal pembukuan (docs/10-FINANCIAL-REPORTS.md).
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {openingBalanceLoading ? (
+                <Skeleton className="h-40 w-full" />
+              ) : openingBalanceSet ? (
+                <div className="space-y-1.5 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Kas</span>
+                    <span className="font-mono">{formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.kas] ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Bank</span>
+                    <span className="font-mono">{formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.bank] ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Persediaan Gudang</span>
+                    <span className="font-mono">
+                      {formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.persediaanGudang] ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Persediaan Toko</span>
+                    <span className="font-mono">
+                      {formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.persediaanToko] ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Utang Usaha</span>
+                    <span className="font-mono">
+                      {formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.utangUsaha] ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t pt-1.5 font-medium">
+                    <span>Modal Owner</span>
+                    <span className="font-mono">{formatIDR(openingBalanceLines[CHART_OF_ACCOUNTS.modalOwner] ?? 0)}</span>
+                  </div>
+                  <p className="pt-2 text-xs text-muted-foreground">
+                    Sudah diinput — tidak bisa diinput ulang (mencegah dobel hitung ekuitas).
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Kas</Label>
+                      <Input type="number" className="font-mono" value={obKas} onChange={(e) => setObKas(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Bank</Label>
+                      <Input type="number" className="font-mono" value={obBank} onChange={(e) => setObBank(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Persediaan Gudang</Label>
+                      <Input
+                        type="number"
+                        className="font-mono"
+                        value={obPersediaanGudang}
+                        onChange={(e) => setObPersediaanGudang(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Persediaan Toko</Label>
+                      <Input
+                        type="number"
+                        className="font-mono"
+                        value={obPersediaanToko}
+                        onChange={(e) => setObPersediaanToko(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Utang Usaha (kalau ada)</Label>
+                      <Input
+                        type="number"
+                        className="font-mono"
+                        value={obUtangUsaha}
+                        onChange={(e) => setObUtangUsaha(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Modal Owner (otomatis)</Label>
+                      <Input
+                        readOnly
+                        className="font-mono text-muted-foreground"
+                        value={formatIDR(
+                          Math.max(
+                            0,
+                            (Number(obKas) || 0) +
+                              (Number(obBank) || 0) +
+                              (Number(obPersediaanGudang) || 0) +
+                              (Number(obPersediaanToko) || 0) -
+                              (Number(obUtangUsaha) || 0),
+                          ),
+                        )}
+                      />
+                    </div>
+                  </div>
+                  <Button onClick={handleSaveOpeningBalance} disabled={openingBalanceSaving}>
+                    <Save className="size-4" />
+                    {openingBalanceSaving ? "Menyimpan..." : "Simpan Saldo Awal"}
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       )}
     </AppShell>

@@ -34,7 +34,9 @@ export type JournalReferenceType =
   | "receipt"
   | "transfer"
   | "write_off"
-  | "opening_balance";
+  | "opening_balance"
+  | "payable_payment"
+  | "stock_opname";
 
 export type NotificationChannel = "whatsapp" | "in_app" | "both";
 
@@ -241,6 +243,24 @@ export interface AppNotification {
 export interface AppSetting {
   key: string;
   value: string | null;
+}
+
+export interface StockOpname {
+  id: string;
+  location_type: LocationType;
+  location_id: string;
+  performed_by: string;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface PayablePayment {
+  id: string;
+  amount: number;
+  payment_account: "kas" | "bank";
+  notes: string | null;
+  paid_by: string;
+  created_at: string;
 }
 
 export interface BusinessProfile {

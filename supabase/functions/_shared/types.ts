@@ -38,7 +38,9 @@ export type JournalReferenceType =
   | "receipt"
   | "transfer"
   | "write_off"
-  | "opening_balance";
+  | "opening_balance"
+  | "payable_payment"
+  | "stock_opname";
 
 export type NotificationChannel = "whatsapp" | "in_app" | "both";
 

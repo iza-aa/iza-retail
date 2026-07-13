@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useQuery, usePowerSync } from "@powersync/react";
 import { Search, ScanLine, ShoppingCart, Plus, Minus, Trash2, Printer, Send } from "lucide-react";
 import { AppShell } from "@/components/shared/app-shell";
 import { QrScannerDialog } from "@/components/shared/qr-scanner-dialog";
@@ -26,7 +27,6 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useCurrentUser } from "@/lib/hooks/use-current-user";
-import { createClient } from "@/lib/supabase/client";
 import { formatIDR, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Product, PaymentMethod } from "@/lib/types";
@@ -60,8 +60,14 @@ function formatDenomination(amount: number): string {
 
 export default function PosPage() {
   const { user } = useCurrentUser();
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loadingProducts, setLoadingProducts] = useState(true);
+  const powersync = usePowerSync();
+  // Reads the local PowerSync SQLite mirror (synced via the global_master
+  // bucket, powersync-sync-rules.yaml) instead of a live Supabase REST call
+  // — the catalog needs to be there even with zero connectivity, and
+  // useQuery re-emits automatically whenever the local table changes.
+  const { data: products, isLoading: loadingProducts } = useQuery<Product>(
+    "SELECT * FROM products WHERE is_active = 1 ORDER BY name",
+  );
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -71,31 +77,6 @@ export default function PosPage() {
   const [amountReceived, setAmountReceived] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
-
-  // Product catalog load — wrapped so a failed/offline fetch never blank-screens the POS.
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      const supabase = createClient();
-      try {
-        const { data, error } = await supabase
-          .from("products")
-          .select("*")
-          .eq("is_active", true)
-          .order("name");
-        if (error) throw error;
-        if (active) setProducts((data as Product[]) ?? []);
-      } catch {
-        if (active) toast.error("Gagal memuat produk", { description: "Periksa koneksi, coba lagi." });
-      } finally {
-        if (active) setLoadingProducts(false);
-      }
-    }
-    load();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const categories = useMemo(() => {
     const set = new Set(products.map((p) => p.category).filter(Boolean));
@@ -141,26 +122,16 @@ export default function PosPage() {
   }, []);
 
   const handleScan = useCallback(
-    async (rawValue: string) => {
-      const supabase = createClient();
-      try {
-        const { data, error } = await supabase
-          .from("products")
-          .select("*")
-          .eq("barcode_manufacturer", rawValue.trim())
-          .eq("is_active", true)
-          .maybeSingle();
-        if (error) throw error;
-        if (!data) {
-          toast.error("Produk tidak ditemukan");
-          return;
-        }
-        addToCart(data as Product);
-      } catch {
+    (rawValue: string) => {
+      const barcode = rawValue.trim();
+      const match = products.find((p) => p.barcode_manufacturer === barcode);
+      if (!match) {
         toast.error("Produk tidak ditemukan");
+        return;
       }
+      addToCart(match);
     },
-    [addToCart],
+    [products, addToCart],
   );
 
   const total = useMemo(() => cart.reduce((sum, l) => sum + l.quantity * l.product.price, 0), [cart]);
@@ -173,42 +144,37 @@ export default function PosPage() {
   const handleCheckout = useCallback(async () => {
     if (!user || cart.length === 0) return;
     setSubmitting(true);
-    const supabase = createClient();
     const saleId = crypto.randomUUID();
     const localId = crypto.randomUUID();
     const lines = cart;
     const saleTotal = total;
+    const createdAt = new Date().toISOString();
 
     try {
-      // TODO(powersync): route through local PowerSync db once available (docs/09-POWERSYNC-CONFIG.md §3) —
-      // for now this writes straight to Supabase, so it only succeeds while online. Swap to the local
-      // PowerSync SQLite queue (lib/powersync/client.ts) once it lands to get true offline capture.
-      const { error: saleError } = await supabase.from("sales").insert({
-        id: saleId,
-        local_id: localId,
-        branch_id: user.branch_id,
-        cashier_id: user.id,
-        payment_method: paymentMethod,
-        total_amount: saleTotal,
+      // Local-first write (lib/powersync/schema.ts) instead of a direct Supabase
+      // insert — PowerSync queues this via its SQLite triggers and the backend
+      // connector (lib/powersync/connector.ts) drains it through /sync-sale once
+      // online (docs/09-POWERSYNC-CONFIG.md §3). Works fully offline; the sale is
+      // captured locally even if this device never reconnects until later.
+      await powersync.writeTransaction(async (tx) => {
+        await tx.execute(
+          `INSERT INTO sales (id, local_id, branch_id, cashier_id, payment_method, total_amount, created_at, synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [saleId, localId, user.branch_id, user.id, paymentMethod, saleTotal, createdAt, null],
+        );
+        for (const l of lines) {
+          await tx.execute(
+            `INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, subtotal)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [crypto.randomUUID(), saleId, l.product.id, l.quantity, l.product.price, l.quantity * l.product.price],
+          );
+        }
       });
-      if (saleError) throw saleError;
 
-      const { error: itemsError } = await supabase.from("sale_items").insert(
-        lines.map((l) => ({
-          id: crypto.randomUUID(),
-          sale_id: saleId,
-          product_id: l.product.id,
-          quantity: l.quantity,
-          unit_price: l.product.price,
-          subtotal: l.quantity * l.product.price,
-        })),
-      );
-      if (itemsError) throw itemsError;
-
-      toast.success("Transaksi tersimpan");
+      toast.success(navigator.onLine ? "Transaksi tersimpan" : "Transaksi tersimpan lokal — akan sync saat online");
       setReceipt({
         saleId,
-        createdAt: new Date().toISOString(),
+        createdAt,
         paymentMethod,
         lines,
         total: saleTotal,
@@ -223,7 +189,7 @@ export default function PosPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [user, cart, total, paymentMethod, amountReceivedNum, change]);
+  }, [user, cart, total, paymentMethod, amountReceivedNum, change, powersync]);
 
   return (
     <AppShell title="Kasir">
@@ -581,6 +547,21 @@ function CartPanel({
   );
 }
 
+function buildReceiptWaText(receipt: ReceiptData): string {
+  const lines = [
+    "*Struk Transaksi*",
+    `${formatDateTime(receipt.createdAt)} · ${PAYMENT_LABEL[receipt.paymentMethod]}`,
+    "",
+    ...receipt.lines.map((l) => `${l.product.name} x${l.quantity}  ${formatIDR(l.quantity * l.product.price)}`),
+    "",
+    `Total: ${formatIDR(receipt.total)}`,
+  ];
+  if (receipt.amountReceived !== null) {
+    lines.push(`Diterima: ${formatIDR(receipt.amountReceived)}`, `Kembalian: ${formatIDR(receipt.change ?? 0)}`);
+  }
+  return lines.join("\n");
+}
+
 function ReceiptDialog({ receipt, onClose }: { receipt: ReceiptData | null; onClose: () => void }) {
   return (
     <Dialog open={!!receipt} onOpenChange={(open) => !open && onClose()}>
@@ -632,7 +613,15 @@ function ReceiptDialog({ receipt, onClose }: { receipt: ReceiptData | null; onCl
           </Button>
           <Button
             type="button"
-            onClick={() => toast("Fitur kirim struk segera hadir")}
+            onClick={() => {
+              if (!receipt) return;
+              // wa.me with no phone number opens WhatsApp's own contact picker —
+              // cashier/customer picks who receives it, no phone number capture
+              // needed in the POS flow. User-initiated share, not an automated
+              // business message, so it doesn't need Meta template approval.
+              const url = `https://wa.me/?text=${encodeURIComponent(buildReceiptWaText(receipt))}`;
+              window.open(url, "_blank", "noopener,noreferrer");
+            }}
           >
             <Send className="size-4" />
             Kirim

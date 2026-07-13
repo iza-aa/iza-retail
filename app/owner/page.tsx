@@ -43,6 +43,15 @@ const ALERT_LABEL: Record<string, string> = {
   expiry_alert: "Mendekati Kadaluarsa",
   stock_discrepancy: "Selisih Stok (Discrepancy)",
 };
+// Distinct severity per alert type instead of a flat default/destructive
+// split: expiry is the most urgent (product turns into an actual write-off
+// loss if not acted on), low stock is an ongoing watch-item, discrepancy is
+// "needs investigation" rather than already-bad news.
+const ALERT_VARIANT: Record<string, "warning" | "destructive" | "info"> = {
+  low_stock: "warning",
+  expiry_alert: "destructive",
+  stock_discrepancy: "info",
+};
 
 // docs/05-UI-FLOWS.md §5 "Ringkasan konsolidasi" + docs/05b-UI-SPEC.md §6 +
 // docs/11-ACCEPTANCE-CRITERIA.md "Dashboard Owner". Owner sees everything
@@ -298,7 +307,7 @@ export default function OwnerDashboardPage() {
                 ) : (
                   alerts.slice(0, 8).map((n) => (
                     <Link key={n.id} href="/notifications">
-                      <Alert variant={n.type === "low_stock" ? "default" : "destructive"}>
+                      <Alert variant={ALERT_VARIANT[n.type] ?? "default"}>
                         <AlertTriangle />
                         <AlertTitle>{ALERT_LABEL[n.type] ?? n.type}</AlertTitle>
                         <AlertDescription>{n.message}</AlertDescription>

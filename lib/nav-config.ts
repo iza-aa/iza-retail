@@ -13,6 +13,7 @@ import {
   Settings,
   FileBarChart,
   Bell,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 
@@ -58,6 +59,7 @@ export const NAV_BY_ROLE: Record<Role, NavItem[]> = {
   owner: [
     { label: "Dashboard", href: "/owner", icon: LayoutDashboard },
     { label: "Laporan Keuangan", href: "/owner/reports", icon: FileBarChart },
+    { label: "Utang Usaha", href: "/owner/payables", icon: Wallet },
     { label: "Approval", href: "/owner/approvals", icon: CheckSquare },
     { label: "Toko & Gudang", href: "/owner/locations", icon: Building2 },
     { label: "Pengguna", href: "/owner/users", icon: Users },
